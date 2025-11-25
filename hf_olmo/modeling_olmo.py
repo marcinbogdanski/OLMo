@@ -4,7 +4,7 @@ from typing import Callable, List, Optional, Tuple, Union
 
 import torch
 from transformers import GenerationMixin, PreTrainedModel
-from transformers.cache_utils import Cache
+from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.models.auto import AutoModelForCausalLM
 
@@ -14,6 +14,32 @@ from olmo.model import OLMo
 from .configuration_olmo import OLMoConfig
 
 log = logging.getLogger(__name__)
+
+
+def _convert_cache_to_legacy(
+    past_key_values: Optional[Union[Cache, List[Tuple[torch.Tensor, torch.Tensor]]]]
+) -> Optional[List[Tuple[torch.Tensor, torch.Tensor]]]:
+    """Convert DynamicCache to legacy List[Tuple[Tensor, Tensor]] format for OLMo."""
+    if past_key_values is None:
+        return None
+    if isinstance(past_key_values, Cache):
+        # Empty cache (seq_length=0) should be treated as None
+        if past_key_values.get_seq_length() == 0:
+            return None
+        return past_key_values.to_legacy_cache()
+    # Handle legacy format that might contain (None, None) tuples (empty cache)
+    if past_key_values and past_key_values[0][0] is None:
+        return None
+    return past_key_values
+
+
+def _convert_cache_to_dynamic(
+    past_key_values: Optional[List[Tuple[torch.Tensor, torch.Tensor]]]
+) -> Optional[DynamicCache]:
+    """Convert legacy List[Tuple[Tensor, Tensor]] format to DynamicCache."""
+    if past_key_values is None:
+        return None
+    return DynamicCache.from_legacy_cache(past_key_values)
 
 
 def create_model_config_from_pretrained_config(config: OLMoConfig):
@@ -105,19 +131,25 @@ class OLMoForCausalLM(PreTrainedModel, GenerationMixin):
 
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
 
+        # Convert DynamicCache to legacy format for OLMo (transformers >= 4.45 uses DynamicCache)
+        legacy_past_key_values = _convert_cache_to_legacy(past_key_values)
+
         # decoder outputs consists of (dec_features, layer_state, dec_hidden, dec_attn)
         outputs = self.model.forward(
             input_ids=input_ids,
             input_embeddings=inputs_embeds,
             attention_mask=attention_mask,
             attention_bias=attention_bias,
-            past_key_values=past_key_values,
+            past_key_values=legacy_past_key_values,
             use_cache=use_cache,
             output_hidden_states=output_hidden_states,
         )
 
         logits = outputs.logits
         hidden_states = outputs.hidden_states
+
+        # Convert legacy cache back to DynamicCache for transformers compatibility
+        new_past_key_values = _convert_cache_to_dynamic(outputs.attn_key_values)
 
         loss = None
         if labels is not None:
@@ -139,7 +171,7 @@ class OLMoForCausalLM(PreTrainedModel, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.attn_key_values,
+            past_key_values=new_past_key_values,
             hidden_states=hidden_states,
         )
 
@@ -148,9 +180,14 @@ class OLMoForCausalLM(PreTrainedModel, GenerationMixin):
         return True
 
     def prepare_inputs_for_generation(
-        self, input_ids: torch.LongTensor, past_key_values: Optional[List[Tuple]] = None, **kwargs
+        self, input_ids: torch.LongTensor, past_key_values: Optional[Union[Cache, List[Tuple]]] = None, **kwargs
     ):
-        if past_key_values:
+        # Check if we have cached past_key_values (works for both DynamicCache and legacy format)
+        has_past = past_key_values is not None
+        if has_past and isinstance(past_key_values, Cache):
+            has_past = past_key_values.get_seq_length() > 0
+
+        if has_past:
             # This is because we want the model to only process the last generated token.
             input_ids = input_ids[:, -1:]
         model_inputs = {"input_ids": input_ids, "past_key_values": past_key_values}
