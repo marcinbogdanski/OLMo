@@ -11,6 +11,9 @@ uv pip install -e ".[all]"
 # Fix transformers compatibility (see issue below)
 uv pip install "transformers<4.45"
 
+# Install accelerate (needed for device_map="auto" in HF tests)
+uv pip install accelerate
+
 # Run checks
 make run-checks
 ```
