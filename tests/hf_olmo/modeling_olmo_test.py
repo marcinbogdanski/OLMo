@@ -31,12 +31,15 @@ def test_flash_attention_2(model_path: str):
 
     import hf_olmo  # noqa: F401
 
-    hf_model = AutoModelForCausalLM.from_pretrained(model_path)
-    hf_model_flash_attn = AutoModelForCausalLM.from_pretrained(model_path, attn_implementation="flash_attention_2")
+    # Flash attention requires CUDA and half precision dtype
+    hf_model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=torch.bfloat16).cuda()
+    hf_model_flash_attn = AutoModelForCausalLM.from_pretrained(
+        model_path, attn_implementation="flash_attention_2", torch_dtype=torch.bfloat16
+    ).cuda()
 
     tokenizer = AutoTokenizer.from_pretrained(model_path)
     encoded_input = tokenizer.encode("My name is OLMo!")
-    input_tensor = torch.tensor(encoded_input).unsqueeze(0)
+    input_tensor = torch.tensor(encoded_input).unsqueeze(0).cuda()
 
     hf_output = hf_model(input_tensor)
     hf_output_flash_attn = hf_model_flash_attn(input_tensor)

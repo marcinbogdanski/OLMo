@@ -146,20 +146,20 @@ def test_forward(
         train_config.model.attention_dropout = 0.0
     train_config.model.block_type = block_type
     train_config.model.multi_query_attention = multi_query_attention
-    if cuda:
-        train_config.model.init_device = "cuda"
-    else:
-        train_config.model.init_device = "cpu"
+    # Always init on CPU first so both models use the same RNG for weight initialization.
+    # OLMoForCausalLM always inits on CPU internally, so OLMo must match.
+    train_config.model.init_device = "cpu"
+    target_device = torch.device("cuda" if cuda else "cpu")
 
     use_amp = dtype in {torch.float16, torch.bfloat16}
 
     seed_all(1234)
-    model = OLMo(train_config.model).eval()
+    model = OLMo(train_config.model).to(target_device).eval()
 
     hf_config = OLMoConfig(**model.config.asdict())
 
     seed_all(1234)
-    hf_model = OLMoForCausalLM(hf_config, init_params=True).eval()
+    hf_model = OLMoForCausalLM(hf_config, init_params=True).to(target_device).eval()
 
     input1 = tokenizer.encode("My name is OLMo!")
     input2 = tokenizer.encode("I'm a delightful large open language model :)")
